@@ -54,10 +54,14 @@ app.use(async (req: Request, res: Response) => {
   }
 
   const ids = submissions.map((item: any) => item.id);
-  await admin.from("staff_availability")
+  const { error: processingError } = await admin.from("staff_availability")
     .update({ status: "processing", error_message: null })
     .in("id", ids)
     .eq("user_id", user.id);
+
+  if (processingError) {
+    return res.status(500).json({ success: false, error: "Could not mark availability as processing." });
+  }
 
   try {
     const response = await fetch(flowUrl, {
@@ -76,14 +80,20 @@ app.use(async (req: Request, res: Response) => {
       }),
       signal: AbortSignal.timeout(10000),
     });
-    if (!response.ok) throw new Error("Automation returned a non-success response.");
+    if (!response.ok) {
+      await admin.from("staff_availability")
+        .update({ status: "failed", error_message: "Scheduling automation rejected the request." })
+        .in("id", ids)
+        .eq("user_id", user.id);
+      return res.status(502).json({ success: false, error: "Scheduling automation rejected the request." });
+    }
     return res.status(202).json({ success: true, message: "Weekly schedule generation requested." });
   } catch {
-    await admin.from("staff_availability")
-      .update({ status: "failed", error_message: "Automation request failed." })
-      .in("id", ids)
-      .eq("user_id", user.id);
-    return res.status(502).json({ success: false, error: "Could not reach scheduling automation." });
+    return res.status(202).json({
+      success: true,
+      pending: true,
+      message: "The automation request timed out before confirmation. Its status is left as processing because the flow may still complete. Refresh schedules before requesting another generation.",
+    });
   }
 });
 
