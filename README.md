@@ -29,6 +29,14 @@ The application is not self-contained. A deployment needs correctly configured S
 
 Never commit .env files, service-role keys, Stripe secrets, Resend keys, or webhook secrets. Configure them in the deployment platform and rotate any credential that has ever been exposed.
 
+## Scheduling callback contract
+
+The Power Automate callback must return a non-empty `schedule` array. Every staff assignment must include one of these identifiers so ServeSync can deliver only that employee's shifts: `staff_id`, `staffId`, `employee_id`, or `employeeId`. Assignments without a matching active staff ID are not emailed. If no assignments can be matched, publishing is rejected and no staff notifications are sent.
+
+A request timeout from the scheduling webhook is treated as an uncertain outcome: availability remains marked as processing because the external flow may still complete. Check the schedule list before submitting another generation request.
+
+Expired trials are marked as `expired` on the profile. The cleanup job must not delete the user's Supabase Auth account or customer data.
+
 ## Before accepting paying customers
 
 The current repository should be treated as a pre-release MVP, not as production-certified software. Complete and verify these items in a staging environment:
