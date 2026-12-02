@@ -1,21 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import request from "supertest";
 
-const eqMock = vi.fn();
-const deleteUserMock = vi.fn();
+const selectExpiredMock = vi.fn();
+const updateMock = vi.fn();
+const updateInMock = vi.fn();
+const updateEqMock = vi.fn();
 
-vi.mock("@supabase/supabase-js", () => {
-  return {
-    createClient: vi.fn(() => ({
-      auth: { admin: { deleteUser: deleteUserMock } },
-      from: vi.fn(() => ({
-        select: vi.fn(() => ({
-          eq: vi.fn(() => ({ lt: eqMock })),
+vi.mock("@supabase/supabase-js", () => ({
+  createClient: vi.fn(() => ({
+    from: vi.fn(() => ({
+      select: vi.fn(() => ({
+        eq: vi.fn(() => ({
+          lt: selectExpiredMock,
         })),
       })),
+      update: updateMock,
     })),
-  };
-});
+  })),
+}));
 
 const { app } = await import("./cleanup-expired-trials");
 
@@ -29,9 +31,14 @@ beforeEach(() => {
     CRON_SECRET: "test_cron_secret",
   };
 
-  eqMock.mockReset();
-  deleteUserMock.mockReset();
-  deleteUserMock.mockResolvedValue({ error: null });
+  selectExpiredMock.mockReset();
+  updateMock.mockReset();
+  updateInMock.mockReset();
+  updateEqMock.mockReset();
+
+  updateMock.mockReturnValue({ in: updateInMock });
+  updateInMock.mockReturnValue({ eq: updateEqMock });
+  updateEqMock.mockResolvedValue({ error: null });
 });
 
 function sweep(secret: string | null = "test_cron_secret") {
@@ -53,45 +60,42 @@ describe("authorization", () => {
 });
 
 describe("sweep behaviour", () => {
-  it("deletes every profile past its trial_ends_at", async () => {
-    eqMock.mockResolvedValueOnce({
+  it("marks every expired trial as expired without deleting customer accounts", async () => {
+    selectExpiredMock.mockResolvedValueOnce({
       data: [{ id: "user-1" }, { id: "user-2" }],
       error: null,
     });
 
     const res = await sweep();
     expect(res.status).toBe(200);
-    expect(res.body.deleted).toBe(2);
-    expect(deleteUserMock).toHaveBeenCalledWith("user-1");
-    expect(deleteUserMock).toHaveBeenCalledWith("user-2");
+    expect(res.body).toEqual({ success: true, expired: 2 });
+    expect(updateMock).toHaveBeenCalledWith(expect.objectContaining({ subscription_status: "expired" }));
+    expect(updateInMock).toHaveBeenCalledWith("id", ["user-1", "user-2"]);
+    expect(updateEqMock).toHaveBeenCalledWith("subscription_status", "trialing");
   });
 
-  it("returns deleted: 0 when nothing has expired", async () => {
-    eqMock.mockResolvedValueOnce({ data: [], error: null });
+  it("returns expired: 0 when nothing has expired", async () => {
+    selectExpiredMock.mockResolvedValueOnce({ data: [], error: null });
     const res = await sweep();
     expect(res.status).toBe(200);
-    expect(res.body.deleted).toBe(0);
-    expect(deleteUserMock).not.toHaveBeenCalled();
+    expect(res.body).toEqual({ success: true, expired: 0 });
+    expect(updateMock).not.toHaveBeenCalled();
   });
 
-  it("reports partial failure without crashing the sweep", async () => {
-    eqMock.mockResolvedValueOnce({
-      data: [{ id: "user-1" }, { id: "user-2" }],
+  it("returns 500 when expiring profiles fails", async () => {
+    selectExpiredMock.mockResolvedValueOnce({
+      data: [{ id: "user-1" }],
       error: null,
     });
-    deleteUserMock
-      .mockResolvedValueOnce({ error: null })
-      .mockResolvedValueOnce({ error: { message: "auth error" } });
+    updateEqMock.mockResolvedValueOnce({ error: { message: "db down" } });
 
     const res = await sweep();
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(500);
     expect(res.body.success).toBe(false);
-    expect(res.body.deleted).toBe(1);
-    expect(res.body.failed).toBe(1);
   });
 
   it("returns 500 when the query itself fails", async () => {
-    eqMock.mockResolvedValueOnce({ data: null, error: { message: "db down" } });
+    selectExpiredMock.mockResolvedValueOnce({ data: null, error: { message: "db down" } });
     const res = await sweep();
     expect(res.status).toBe(500);
   });

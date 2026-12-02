@@ -13,7 +13,7 @@ function safeSecretMatch(received: string | undefined, expected: string | undefi
 }
 
 function validDate(value: unknown): value is string {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  if (typeof value !== "string" || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00.000Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value && parsed.getUTCDay() === 1;
 }
@@ -31,14 +31,21 @@ app.use(async (req: Request, res: Response) => {
   const { availability_ids: availabilityIds, user_id: userId, week_start_date: weekStartDate, schedule } = req.body ?? {};
   if (
     !Array.isArray(availabilityIds) || availabilityIds.length === 0 || availabilityIds.length > 500 ||
-    !availabilityIds.every((id: unknown) => typeof id === "string") ||
-    typeof userId !== "string" || !validDate(weekStartDate) ||
-    !Array.isArray(schedule) || schedule.length > 500
+    !availabilityIds.every((id: unknown) => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) ||
+    new Set(availabilityIds).size !== availabilityIds.length ||
+    typeof userId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId) ||
+    !validDate(weekStartDate) ||
+    !Array.isArray(schedule) || schedule.length === 0 || schedule.length > 500
   ) {
     return res.status(400).json({ success: false, error: "Invalid generated schedule payload." });
   }
 
   const supabase = getSupabaseAdmin();
+  const { data: account, error: accountError } = await supabase.auth.admin.getUserById(userId);
+  if (accountError || !account.user) {
+    return res.status(404).json({ success: false, error: "Schedule owner account was not found." });
+  }
+
   const { data: submissions, error: availabilityError } = await supabase
     .from("staff_availability")
     .select("id, user_id, week_start_date")
@@ -50,6 +57,7 @@ app.use(async (req: Request, res: Response) => {
     return res.status(404).json({ success: false, error: "Matching availability submissions were not found." });
   }
 
+  const now = new Date().toISOString();
   const { error: scheduleError } = await supabase
     .from("generated_schedules")
     .upsert({
@@ -59,17 +67,22 @@ app.use(async (req: Request, res: Response) => {
       schedule,
       status: "draft",
       notification_sent_at: null,
-      updated_at: new Date().toISOString(),
+      updated_at: now,
     }, { onConflict: "user_id,week_start_date" });
 
   if (scheduleError) {
     return res.status(500).json({ success: false, error: "Could not save the generated schedule." });
   }
 
-  await supabase.from("staff_availability")
+  const { error: updateError } = await supabase.from("staff_availability")
     .update({ status: "generated", error_message: null })
     .in("id", availabilityIds)
-    .eq("user_id", userId);
+    .eq("user_id", userId)
+    .eq("week_start_date", weekStartDate);
+
+  if (updateError) {
+    return res.status(500).json({ success: false, error: "The draft was saved, but availability statuses could not be updated." });
+  }
 
   return res.status(200).json({ success: true, message: "Generated schedule saved as a draft." });
 });

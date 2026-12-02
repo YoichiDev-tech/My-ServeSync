@@ -42,8 +42,9 @@ app.use(async (req: Request, res: Response) => {
 
   const { data: staff, error: staffError } = await admin
     .from("staff")
-    .select("name, contact_email")
+    .select("id, name, contact_email")
     .eq("user_id", user.id)
+    .eq("status", "active")
     .not("contact_email", "is", null);
 
   if (staffError) return res.status(500).json({ success: false, error: "Could not load staff notification recipients." });
@@ -57,9 +58,29 @@ app.use(async (req: Request, res: Response) => {
     });
   }
 
+  function getAssignedEntries(value: unknown, staffId: string): unknown[] {
+    if (Array.isArray(value)) return value.flatMap((item) => getAssignedEntries(item, staffId));
+    if (!value || typeof value !== "object") return [];
+    const record = value as Record<string, unknown>;
+    const assignedId = record.staff_id ?? record.staffId ?? record.employee_id ?? record.employeeId;
+    if (assignedId === staffId) return [record];
+    return Object.values(record).flatMap((item) => getAssignedEntries(item, staffId));
+  }
+
+  const personalized = recipients.map((person: any) => ({
+    person,
+    entries: getAssignedEntries(schedule.schedule, person.id),
+  })).filter((item) => item.entries.length > 0);
+
+  if (personalized.length === 0) {
+    return res.status(422).json({
+      success: false,
+      error: "The generated schedule does not contain staff IDs that match active team members. No notifications were sent. Check the scheduling flow output format.",
+    });
+  }
+
   const resend = new Resend(apiKey);
-  const scheduleText = JSON.stringify(schedule.schedule, null, 2);
-  const deliveryResults = await Promise.all(recipients.map(async (person: any) => {
+  const deliveryResults = await Promise.all(personalized.map(async ({ person, entries }) => {
     try {
       const { error } = await resend.emails.send({
         from: fromAddress,
@@ -70,8 +91,8 @@ app.use(async (req: Request, res: Response) => {
           "",
           `The schedule for the week starting ${schedule.week_start_date} has been published.`,
           "",
-          "Schedule details:",
-          scheduleText,
+          "Your assigned shifts:",
+          JSON.stringify(entries, null, 2),
           "",
           "Sent by ServeSync.",
         ].join("\n"),
@@ -83,10 +104,10 @@ app.use(async (req: Request, res: Response) => {
   }));
 
   const sentCount = deliveryResults.filter(Boolean).length;
-  if (sentCount !== recipients.length) {
+  if (sentCount !== personalized.length) {
     return res.status(502).json({
       success: false,
-      error: `Only ${sentCount} of ${recipients.length} staff notifications were sent. Retry after checking the email configuration.`,
+      error: `Only ${sentCount} of ${personalized.length} staff notifications were sent. Retry after checking the email configuration.`,
     });
   }
 
@@ -106,7 +127,7 @@ app.use(async (req: Request, res: Response) => {
 
   return res.status(200).json({
     success: true,
-    message: `Schedule published and ${sentCount} staff member(s) notified.`,
+    message: `Schedule published and ${sentCount} staff member(s) with assigned shifts notified.`,
   });
 });
 

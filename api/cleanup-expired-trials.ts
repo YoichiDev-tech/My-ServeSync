@@ -10,9 +10,6 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Vercel Cron calls this on a schedule (see vercel.json) and automatically
-// sends `Authorization: Bearer ${CRON_SECRET}`. Reject anything else so
-// this destructive endpoint can't be triggered by an outside request
 app.use((req: Request, res: Response, next: NextFunction) => {
   const secret = process.env.CRON_SECRET;
   const authHeader = req.headers.authorization;
@@ -34,26 +31,29 @@ app.use(async (_req: Request, res: Response) => {
     .lt("trial_ends_at", nowIso);
 
   if (queryError) {
-    return res.status(500).json({
-      success: false,
-      error: "Could not query expired trials.",
-      details: queryError.message,
-    });
+    return res.status(500).json({ success: false, error: "Could not query expired trials." });
   }
 
   const ids = (expired ?? []).map((row: { id: string }) => row.id);
-  const failures: string[] = [];
-
-  for (const id of ids) {
-    const { error: deleteError } = await admin.auth.admin.deleteUser(id);
-    if (deleteError) failures.push(id);
+  if (ids.length === 0) {
+    return res.status(200).json({ success: true, expired: 0 });
   }
 
-  return res.status(200).json({
-    success: failures.length === 0,
-    deleted: ids.length - failures.length,
-    failed: failures.length,
-  });
+  const { error: updateError } = await admin
+    .from("profiles")
+    .update({ subscription_status: "expired", updated_at: nowIso })
+    .in("id", ids)
+    .eq("subscription_status", "trialing");
+
+  if (updateError) {
+    return res.status(500).json({ success: false, error: "Could not expire trial subscriptions." });
+  }
+
+  return res.status(200).json({ success: true, expired: ids.length });
+});
+
+app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  return res.status(500).json({ success: false, error: "Internal server error." });
 });
 
 export default function handler(req: any, res: any) {

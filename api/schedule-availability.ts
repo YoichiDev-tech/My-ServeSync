@@ -50,6 +50,7 @@ app.use(async (req: Request, res: Response) => {
     .select("id")
     .eq("id", staffId)
     .eq("user_id", user.id)
+    .eq("status", "active")
     .maybeSingle();
 
   if (staffError || !staff) {
